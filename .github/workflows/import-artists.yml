@@ -2,12 +2,23 @@ name: MigrArt Radar - Artist Import
 
 on:
   workflow_dispatch:
+    inputs:
+      write_to_database:
+        description: "Save new artists to Supabase"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: migrart-artist-import
+  cancel-in-progress: false
+
 jobs:
   import-artists:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -24,7 +35,15 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install requests beautifulsoup4
+          python -m pip install requests==2.32.5 beautifulsoup4==4.13.4
 
       - name: Test artist catalogue importer
+        if: ${{ !inputs.write_to_database }}
         run: python scripts/import_artists.py
+
+      - name: Import artists to Supabase
+        if: ${{ inputs.write_to_database }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: python scripts/import_artists.py --write
