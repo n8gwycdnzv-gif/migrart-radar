@@ -1,3 +1,5 @@
+import os
+import argparse
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
@@ -93,7 +95,10 @@ def parse_artists(html):
             "profile_url": profile_url,
             "description": description,
             "disciplines": disciplines,
-            "public_links": public_links
+            "public_links": public_links,
+            "profile_type": "unknown",
+            "country": "unknown",
+            "is_active": True
         }
 
     return list(artists.values())
@@ -128,7 +133,83 @@ def print_summary(artists):
         print(f"- {artist['name']} | {disciplines}")
 
 
+def save_to_supabase(artists):
+    supabase_url = os.environ.get(
+        "SUPABASE_URL", ""
+    ).rstrip("/")
+
+    supabase_key = os.environ.get(
+        "SUPABASE_SECRET_KEY", ""
+    )
+
+    if not supabase_url or not supabase_key:
+        raise RuntimeError(
+            "Missing Supabase environment variables."
+        )
+
+    endpoint = (
+        supabase_url
+        + "/rest/v1/artist_profiles"
+    )
+
+    headers = {
+        "apikey": supabase_key,
+        "Content-Type": "application/json",
+        "Prefer": (
+            "resolution=ignore-duplicates,"
+            "return=representation,"
+            "missing=default"
+        )
+    }
+
+    if supabase_key.startswith("eyJ"):
+        headers["Authorization"] = (
+            f"Bearer {supabase_key}"
+        )
+
+    print("\n--- SAVING TO SUPABASE ---")
+
+    response = requests.post(
+        endpoint,
+        params={
+            "on_conflict": "profile_url",
+            "select": "id"
+        },
+        headers=headers,
+        json=artists,
+        timeout=60,
+        allow_redirects=False
+    )
+
+    if not 200 <= response.status_code < 300:
+        print(
+            "Supabase HTTP status:",
+            response.status_code
+        )
+        raise RuntimeError("Database import failed.")
+
+    inserted = response.json()
+
+    print(f"New profiles inserted: {len(inserted)}")
+    print(
+        "Existing profiles preserved:",
+        len(artists) - len(inserted)
+    )
+
+    print("\nIMPORT COMPLETE")
+
+
 def main():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="Save profiles to Supabase"
+    )
+
+    args = parser.parse_args()
+
     print(f"Fetching catalogue: {CATALOG_URL}")
 
     response = requests.get(
@@ -142,12 +223,17 @@ def main():
     artists = parse_artists(response.text)
 
     if not artists:
-        raise RuntimeError("No artist profiles found.")
+        raise RuntimeError(
+            "No artist profiles found."
+        )
 
     print_summary(artists)
 
-    print("\nDRY RUN COMPLETE")
-    print("No data written to Supabase.")
+    if args.write:
+        save_to_supabase(artists)
+    else:
+        print("\nDRY RUN COMPLETE")
+        print("No data written to Supabase.")
 
 
 if __name__ == "__main__":
