@@ -1,6 +1,3 @@
-import os
-import time
-import argparse
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
@@ -8,13 +5,7 @@ from bs4 import BeautifulSoup
 
 
 BASE_URL = "https://migrartplatform.pl"
-CATALOG_URL = BASE_URL + "/pl/artists/"
-MAX_PAGES = 1
-
-session = requests.Session()
-session.headers.update({
-    "User-Agent": "MigrArtRadar/1.0"
-})
+CATALOG_URL = BASE_URL + "/pl/artists/?order=asc"
 
 
 def clean_url(url):
@@ -28,19 +19,9 @@ def clean_url(url):
     ))
 
 
-def get_page_url(page):
-    if page == 1:
-        return CATALOG_URL + "?order=asc"
-
-    return (
-        CATALOG_URL
-        + f"page/{page}/?order=asc"
-    )
-
-
 def parse_artists(html):
     soup = BeautifulSoup(html, "html.parser")
-    artists = []
+    artists = {}
 
     cards = soup.select(
         ".listing-artists div[id^='post-']"
@@ -107,138 +88,61 @@ def parse_artists(html):
             if item not in public_links:
                 public_links.append(item)
 
-        artists.append({
+        artists[profile_url] = {
             "name": name,
             "profile_url": profile_url,
             "description": description,
             "disciplines": disciplines,
             "public_links": public_links
-        })
+        }
 
-    has_next = bool(
-        soup.select_one('link[rel="next"]')
-    )
-
-    return artists, has_next
-
-
-def fetch_all_artists():
-    all_artists = {}
-
-    for page in range(1, MAX_PAGES + 1):
-        url = get_page_url(page)
-
-        print(f"Fetching page {page}: {url}")
-
-        response = session.get(
-            url,
-            timeout=30
-        )
-        response.raise_for_status()
-
-        artists, has_next = parse_artists(
-            response.text
-        )
-
-        if not artists:
-            raise RuntimeError(
-                f"No artist profiles found on page {page}."
-            )
-
-        new_count = 0
-
-        for artist in artists:
-            key = artist["profile_url"]
-
-            if key not in all_artists:
-                new_count += 1
-
-            all_artists[key] = artist
-
-        print(
-            f"Page {page}: "
-            f"{len(artists)} profiles, "
-            f"{new_count} new"
-        )
-
-        if new_count == 0:
-            raise RuntimeError(
-                "Repeated catalogue page detected."
-            )
-
-                if not has_next or page == MAX_PAGES:
-            return list(all_artists.values())
-
-        time.sleep(2)
-
-    raise RuntimeError(
-        "Page limit reached. Import stopped."
-    )
+    return list(artists.values())
 
 
 def print_summary(artists):
-    instagram = sum(
-        any(
-            link["type"] == "instagram"
-            for link in artist["public_links"]
-        )
-        for artist in artists
-    )
-
-    facebook = sum(
-        any(
-            link["type"] == "facebook"
-            for link in artist["public_links"]
-        )
-        for artist in artists
-    )
-
-    websites = sum(
-        any(
-            link["type"] == "website"
-            for link in artist["public_links"]
-        )
-        for artist in artists
-    )
-
     print("\n--- IMPORT SUMMARY ---")
     print(f"Total unique profiles: {len(artists)}")
-    print(f"Profiles with Instagram: {instagram}")
-    print(f"Profiles with Facebook: {facebook}")
-    print(f"Profiles with websites: {websites}")
+
+    for platform in [
+        "instagram",
+        "facebook",
+        "website",
+        "linkedin",
+        "youtube",
+        "vimeo"
+    ]:
+        count = sum(
+            any(
+                link["type"] == platform
+                for link in artist["public_links"]
+            )
+            for artist in artists
+        )
+
+        print(f"Profiles with {platform}: {count}")
 
     print("\nSample profiles:")
 
     for artist in artists[:10]:
-        print(
-            f"- {artist['name']} | "
-            f"{', '.join(artist['disciplines'])}"
-        )
+        disciplines = ", ".join(artist["disciplines"])
+        print(f"- {artist['name']} | {disciplines}")
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    print(f"Fetching catalogue: {CATALOG_URL}")
 
-    parser.add_argument(
-        "--local-file",
-        help="Test using a saved HTML file"
+    response = requests.get(
+        CATALOG_URL,
+        headers={"User-Agent": "MigrArtRadar/1.0"},
+        timeout=30
     )
 
-    args = parser.parse_args()
+    response.raise_for_status()
 
-    if args.local_file:
-        with open(
-            args.local_file,
-            encoding="utf-8"
-        ) as file:
-            artists, _ = parse_artists(file.read())
-    else:
-        artists = fetch_all_artists()
+    artists = parse_artists(response.text)
 
     if not artists:
-        raise RuntimeError(
-            "No artists found."
-        )
+        raise RuntimeError("No artist profiles found.")
 
     print_summary(artists)
 
