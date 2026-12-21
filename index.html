@@ -1,0 +1,394 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MigrArt Radar</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #f3f4f0;
+  color: #202b28;
+  font-family: Arial, sans-serif;
+}
+header {
+  background: #192e2a;
+  color: white;
+  padding: 28px;
+}
+header h1 {
+  margin: 0;
+  letter-spacing: 3px;
+}
+header p { color: #b7c9c1; }
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 16px;
+  background: white;
+  border-bottom: 1px solid #ddd;
+}
+button {
+  background: #254c40;
+  color: white;
+  border: 0;
+  border-radius: 6px;
+  padding: 12px 18px;
+  cursor: pointer;
+}
+button:hover { background: #39705e; }
+main {
+  max-width: 1200px;
+  margin: auto;
+  padding: 24px;
+}
+.panel {
+  background: white;
+  padding: 24px;
+  border-radius: 12px;
+  margin-bottom: 20px;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(150px,1fr));
+  gap: 16px;
+}
+.stat {
+  background: white;
+  padding: 24px;
+  border-radius: 10px;
+}
+.stat strong {
+  display: block;
+  font-size: 32px;
+  margin-bottom: 8px;
+}
+input, textarea {
+  width: 100%;
+  padding: 12px;
+  margin: 8px 0;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  font: inherit;
+}
+textarea { min-height: 180px; }
+.item {
+  padding: 20px;
+  background: white;
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+.item h3 { margin-top: 0; }
+.meta { color: #65756c; font-size: 14px; }
+a { color: #27644e; }
+.hidden { display: none !important; }
+#error { color: #a52c2c; white-space: pre-wrap; }
+#login { max-width: 440px; margin: 30px auto; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>MIGRART RADAR</h1>
+  <p>Tracking artistic activity across borders</p>
+</header>
+
+<main>
+  <section id="login" class="panel">
+    <h2>Team login</h2>
+    <form id="loginForm">
+      <input id="email" type="email"
+        placeholder="Email address" required>
+      <input id="password" type="password"
+        placeholder="Password" required>
+      <button type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <p id="error" role="alert"></p>
+
+  <section id="app" class="hidden">
+    <nav>
+      <button onclick="dashboard()">Dashboard</button>
+      <button onclick="showTable('events')">Events</button>
+      <button onclick="showTable('artist_profiles')">Artists</button>
+      <button onclick="showTable('sources')">Sources</button>
+      <button onclick="showTable('post_drafts')">Instagram Studio</button>
+      <button onclick="showTable('team_members')">Team</button>
+      <button onclick="logout()">Sign out</button>
+    </nav>
+    <p id="account" class="meta"></p>
+    <div id="content"></div>
+  </section>
+</main>
+
+<script>
+const SUPABASE_URL = 'https://rpapusampzfgmjbreyvz.supabase.co/rest/v1/';
+const SUPABASE_KEY = 'sb_publishable_PmskrvEsnze92AE8wi17ZA_Sm3T4-Jb ';
+
+const $ = id => document.getElementById(id);
+let db;
+let revision = 0;
+
+const tables = {
+  events: 'Events',
+  artist_profiles: 'Artists',
+  sources: 'Sources',
+  post_drafts: 'Instagram Studio',
+  team_members: 'Team'
+};
+
+function error(message = '') {
+  $('error').textContent = message;
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text ?? '';
+  if (className) node.className = className;
+  return node;
+}
+
+function button(text, action) {
+  const node = element('button', text);
+  node.onclick = action;
+  return node;
+}
+
+function addLink(parent, url, label) {
+  try {
+    const parsed = new URL(url);
+    if (!['https:', 'http:'].includes(parsed.protocol)) return;
+    const link = element('a', label);
+    link.href = parsed.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    parent.append(link);
+  } catch {}
+}
+
+async function start() {
+  try {
+    db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    $('loginForm').onsubmit = async e => {
+      e.preventDefault();
+      error();
+      const result = await db.auth.signInWithPassword({
+        email: $('email').value,
+        password: $('password').value
+      });
+      if (result.error) return error(result.error.message);
+      $('password').value = '';
+      await openApp(result.data.session);
+    };
+
+    const { data, error: authError } = await db.auth.getSession();
+    if (authError) throw authError;
+    if (data.session) await openApp(data.session);
+  } catch (e) {
+    error('Connection error: ' + e.message);
+  }
+}
+
+async function openApp(session) {
+  const { data, error: err } = await db
+    .from('team_members')
+    .select('role,is_active')
+    .eq('user_id', session.user.id)
+    .maybeSingle();
+
+  if (err || !data || !data.is_active) {
+    await db.auth.signOut();
+    error(err ? err.message : 'Active team membership required.');
+    return;
+  }
+
+  $('login').classList.add('hidden');
+  $('app').classList.remove('hidden');
+  $('account').textContent = session.user.email + ' | ' + data.role;
+  await dashboard();
+}
+
+async function logout() {
+  const { error: err } = await db.auth.signOut();
+  if (err) return error(err.message);
+  location.reload();
+}
+
+async function dashboard() {
+  const current = ++revision;
+  error();
+  $('content').replaceChildren(element('h2', 'Dashboard'));
+  const grid = element('div', '', 'stats');
+  $('content').append(grid);
+
+  const items = [
+    ['artist_profiles', 'Artists'],
+    ['events', 'Events'],
+    ['sources', 'Sources'],
+    ['post_drafts', 'Instagram drafts']
+  ];
+
+  for (const [table, label] of items) {
+    const { count, error: err } = await db
+      .from(table)
+      .select('*', { count: 'exact', head: true });
+
+    if (current !== revision) return;
+    const card = element('div', '', 'stat');
+    card.append(element('strong', err ? '—' : count));
+    card.append(element('span', label));
+    if (err) card.append(element('p', err.message, 'meta'));
+    grid.append(card);
+  }
+}
+
+async function showTable(table) {
+  const current = ++revision;
+  error();
+  $('content').replaceChildren(element('h2', tables[table]));
+  const search = element('input');
+  search.placeholder = 'Search loaded records...';
+  const list = element('div');
+  $('content').append(search, list);
+  list.textContent = 'Loading...';
+
+  const { data, error: err } = await db
+    .from(table)
+    .select('*')
+    .limit(500);
+
+  if (current !== revision) return;
+  if (err) {
+    list.textContent = '';
+    return error(err.message);
+  }
+
+  function render() {
+    list.replaceChildren();
+    const query = search.value.toLowerCase();
+    const rows = data.filter(row =>
+      JSON.stringify(row).toLowerCase().includes(query)
+    );
+
+    if (!rows.length) {
+      list.append(element('p', 'No records found.'));
+    }
+
+    for (const row of rows) {
+      const card = element('article', '', 'item');
+
+      if (table === 'events') {
+        card.append(element('h3', row.title));
+        card.append(element('p', [
+          row.event_type, row.location, row.country,
+          row.start_date, row.end_date, row.status
+        ].filter(Boolean).join(' · '), 'meta'));
+        card.append(element('p', row.description));
+        addLink(card, row.event_url, 'Original event information');
+        card.append(element('p'));
+        card.append(button('Prepare Instagram post', () =>
+          instagramDraft(row)));
+      }
+
+      if (table === 'artist_profiles') {
+        card.append(element('h3', row.name));
+        card.append(element('p', row.country, 'meta'));
+        card.append(element('p', (row.disciplines || []).join(', ')));
+        card.append(element('p', row.description));
+        addLink(card, row.profile_url, 'Artist profile');
+      }
+
+      if (table === 'sources') {
+        card.append(element('h3', row.name));
+        card.append(element('p', [
+          row.source_type, row.country,
+          row.is_active ? 'Active' : 'Inactive'
+        ].filter(Boolean).join(' · '), 'meta'));
+        addLink(card, row.url, 'Visit source');
+      }
+
+      if (table === 'post_drafts') {
+        card.append(element('h3', row.status));
+        const text = element('textarea');
+        text.value = row.content;
+        card.append(text);
+        card.append(button('Copy post', () => copyText(text.value)));
+        card.append(button('Save changes', async () => {
+          const { error: err } = await db.from('post_drafts')
+            .update({ content: text.value })
+            .eq('id', row.id);
+          error(err ? err.message : 'Changes saved.');
+        }));
+      }
+
+      if (table === 'team_members') {
+        card.append(element('h3', row.email || row.user_id));
+        card.append(element('p', row.role));
+        card.append(element('p', row.is_active ? 'Active' : 'Inactive'));
+      }
+
+      list.append(card);
+    }
+  }
+
+  search.oninput = render;
+  render();
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    error('Copied to clipboard.');
+  } catch {
+    error('Please select and copy the text manually.');
+  }
+}
+
+async function instagramDraft(event) {
+  const current = ++revision;
+  error();
+  let artist = '';
+
+  if (event.artist_profile_id) {
+    const { data, error: err } = await db
+      .from('artist_profiles')
+      .select('name')
+      .eq('id', event.artist_profile_id)
+      .maybeSingle();
+
+    if (current !== revision) return;
+    if (err) return error(err.message);
+    artist = data?.name || '';
+  }
+
+  const text = element('textarea');
+  text.value = [
+    'MIGRART RADAR',
+    event.title,
+    artist ? 'Featuring: ' + artist : '',
+    event.description || '',
+    [event.location, event.country].filter(Boolean).join(', '),
+    [event.start_date, event.end_date].filter(Boolean).join(' — '),
+    event.event_url || '',
+    '#MigrArtPlatform #MigrArtRadar #ContemporaryArt'
+  ].filter(Boolean).join('\n\n');
+
+  $('content').replaceChildren(
+    element('h2', 'Instagram Studio'),
+    element('p', 'Review the information and verify artist tags before publishing.'),
+    text,
+    button('Copy Instagram caption', () => copyText(text.value)),
+    button('Back to events', () => showTable('events'))
+  );
+}
+
+start();
+</script>
+</body>
+</html>
