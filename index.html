@@ -88,6 +88,16 @@ a { color: #27644e; }
 .hidden { display: none !important; }
 #error { color: #a52c2c; white-space: pre-wrap; }
 #login { max-width: 440px; margin: 30px auto; }
+.toolbar,.links { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+.toolbar input { flex: 1 1 240px; }
+select { padding:12px; border:1px solid #ccc; border-radius:6px; font:inherit; max-width:100%; }
+.links { margin-top:14px; }
+.links a { padding:7px 10px; border:1px solid #cbd9d1; border-radius:6px; overflow-wrap:anywhere; }
+.item details { margin:12px 0; }
+.item summary { cursor:pointer; color:#27644e; }
+.item label { display:block; margin-top:10px; }
+.item textarea { min-height:90px; }
+button:disabled { opacity:.5; cursor:wait; }
 </style>
 </head>
 <body>
@@ -115,9 +125,9 @@ a { color: #27644e; }
     <nav>
       <button onclick="dashboard()">Dashboard</button>
       <button onclick="showTable('events')">Events</button>
-      <button onclick="showTable('artist_profiles')">Artists</button>
+      <button onclick="showArtists()">Artists</button>
       <button onclick="showTable('sources')">Sources</button>
-      <button onclick="showTable('post_drafts')">Instagram Studio</button>
+      <button onclick="showQueue()">Sharing Queue</button>
       <button onclick="showTable('team_members')">Team</button>
       <button onclick="logout()">Sign out</button>
     </nav>
@@ -133,6 +143,7 @@ const SUPABASE_KEY = 'sb_publishable_PmskrvEsnze92AE8wi17ZA_Sm3T4-Jb ';
 const $ = id => document.getElementById(id);
 let db;
 let revision = 0;
+let teamRole = '';
 
 const tables = {
   events: 'Events',
@@ -173,7 +184,7 @@ function addLink(parent, url, label) {
 
 async function start() {
   try {
-    db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY.trim());
 
     $('loginForm').onsubmit = async e => {
       e.preventDefault();
@@ -208,6 +219,7 @@ async function openApp(session) {
     return;
   }
 
+  teamRole = data.role;
   $('login').classList.add('hidden');
   $('app').classList.remove('hidden');
   $('account').textContent = session.user.email + ' | ' + data.role;
@@ -231,7 +243,7 @@ async function dashboard() {
     ['artist_profiles', 'Artists'],
     ['events', 'Events'],
     ['sources', 'Sources'],
-    ['post_drafts', 'Instagram drafts']
+    ['post_drafts', 'Legacy drafts']
   ];
 
   for (const [table, label] of items) {
@@ -292,8 +304,7 @@ async function showTable(table) {
         card.append(element('p', row.description));
         addLink(card, row.event_url, 'Original event information');
         card.append(element('p'));
-        card.append(button('Prepare Instagram post', () =>
-          instagramDraft(row)));
+        card.append(button('Sharing details', () => sharingDetails(row)));
       }
 
       if (table === 'artist_profiles') {
@@ -386,6 +397,141 @@ async function instagramDraft(event) {
     button('Copy Instagram caption', () => copyText(text.value)),
     button('Back to events', () => showTable('events'))
   );
+}
+
+
+async function showArtists() {
+  const current = ++revision;
+  error();
+  const content = $('content');
+  const count = element('p', 'Loading...', 'meta');
+  const toolbar = element('div', '', 'toolbar');
+  const search = element('input');
+  search.placeholder = 'Search names, aliases, disciplines...';
+  const filter = element('select');
+  filter.setAttribute('aria-label', 'Filter by discipline');
+  filter.append(new Option('All disciplines', ''));
+  toolbar.append(search, filter);
+  const list = element('div');
+  content.replaceChildren(element('h2', 'Artists'), count, toolbar, list);
+  let rows = [];
+  for (let offset = 0; ; offset += 100) {
+    const {data, error: err} = await db.from('artist_profiles').select('*')
+      .order('name').order('id').range(offset, offset + 99);
+    if (current !== revision) return;
+    if (err) { count.textContent = ''; return error(err.message); }
+    rows.push(...data);
+    if (data.length < 100) break;
+  }
+  const disciplines = [...new Set(rows.flatMap(r => r.disciplines || []))].sort((a,b)=>a.localeCompare(b,'pl'));
+  disciplines.forEach(d => filter.append(new Option(d,d)));
+  const normalize = value => String(value || '').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+  function render() {
+    list.replaceChildren();
+    const q = normalize(search.value.trim());
+    const visible = rows.filter(r => (!filter.value || (r.disciplines || []).includes(filter.value)) &&
+      normalize([r.name, ...(r.alternative_names || []), ...(r.disciplines || [])].join(' ')).includes(q));
+    count.textContent = `${visible.length} of ${rows.length} profiles`;
+    if (!visible.length) list.append(element('p','No profiles found.'));
+    for (const r of visible) {
+      const card = element('article','','item');
+      card.append(element('h3',r.name));
+      const meta = [r.profile_type, r.country].filter(v=>v && v !== 'unknown');
+      if (!r.is_active) meta.push('Inactive');
+      if (meta.length) card.append(element('p',meta.join(' · '),'meta'));
+      card.append(element('p',(r.disciplines || []).join(', ')));
+      if (r.alternative_names?.length) card.append(element('p','Also known as: '+r.alternative_names.join(', '),'meta'));
+      if (r.description) {
+        const details = element('details');
+        details.append(element('summary','Biography'),element('p',r.description));
+        card.append(details);
+      }
+      const links = element('div','','links');
+      addLink(links,r.profile_url,'Artist profile');
+      const labels = {instagram:'Instagram',facebook:'Facebook',linkedin:'LinkedIn',website:'Website',youtube:'YouTube',vimeo:'Vimeo'};
+      for (const link of Array.isArray(r.public_links) ? r.public_links : []) {
+        if (link && typeof link.url === 'string') addLink(links,link.url,labels[link.type] || 'Public link');
+      }
+      card.append(links);
+      if (['admin','editor'].includes(teamRole)) {
+        const actions = element('div','','links');
+        actions.append(button('Edit profile',()=>editArtist(r,card,render)));
+        card.append(actions);
+      }
+      list.append(card);
+    }
+  }
+  search.oninput = render;
+  filter.onchange = render;
+  render();
+}
+
+function editArtist(row, card, render) {
+  if (card.querySelector('form')) return;
+  const form = element('form');
+  const fields = {};
+  function field(key,label,value,tag='input') {
+    const wrapper = element('label',label);
+    const input = element(tag);
+    input.value = value || '';
+    wrapper.append(input); form.append(wrapper); fields[key]=input;
+  }
+  field('name','Name',row.name);
+  fields.name.required = true;
+  field('alternative_names','Alternative names (one per line)',(row.alternative_names || []).join('\n'),'textarea');
+  field('disciplines','Disciplines (one per line)',(row.disciplines || []).join('\n'),'textarea');
+  field('description','Biography',row.description,'textarea');
+  field('country','Country (leave blank if unknown)',row.country === 'unknown' ? '' : row.country);
+  const label = element('label','Profile type');
+  const type = element('select');
+  ['unknown','person','collective'].forEach(v=>type.append(new Option(v,v)));
+  type.value = row.profile_type || 'unknown'; label.append(type); form.append(label);
+  const status = element('p','','meta');
+  const save = element('button','Save changes'); save.type='submit';
+  const cancel = button('Cancel',()=>form.remove()); cancel.type='button';
+  const actions = element('div','','links'); actions.append(save,cancel); form.append(actions,status);
+  const lines = v => [...new Set(v.split('\n').map(s=>s.trim()).filter(Boolean))];
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!fields.name.value.trim()) { status.textContent='Name is required.'; return; }
+    save.disabled=true; cancel.disabled=true;
+    const patch = {name:fields.name.value.trim(),alternative_names:lines(fields.alternative_names.value),
+      disciplines:lines(fields.disciplines.value),description:fields.description.value.trim() || null,
+      country:fields.country.value.trim() || 'unknown',profile_type:type.value,updated_at:new Date().toISOString()};
+    try {
+      const {data,error:err} = await db.from('artist_profiles').update(patch).eq('id',row.id).select().single();
+      if (err) throw err;
+      Object.assign(row,data); render(); error('Profile saved.');
+    } catch(e) { status.textContent=e.message; save.disabled=false; cancel.disabled=false; }
+  };
+  card.append(form);
+}
+
+async function showQueue() {
+  const current = ++revision;
+  error();
+  const content = $('content');
+  content.replaceChildren(element('h2','Sharing Queue'),element('p','Review event sources and share existing posts manually. Queue statuses will be added after database verification.'));
+  const {data,error:err} = await db.from('events').select('*').limit(500);
+  if (current !== revision) return;
+  if (err) return error(err.message);
+  if (!data.length) content.append(element('p','No events yet.'));
+  for (const event of data) {
+    const card = element('article','','item');
+    card.append(element('h3',event.title),element('p',[event.start_date,event.location,event.status].filter(Boolean).join(' · '),'meta'));
+    addLink(card,event.event_url,'Original event information');
+    const actions=element('div','','links'); actions.append(button('Sharing details',()=>sharingDetails(event))); card.append(actions); content.append(card);
+  }
+  content.append(button('Legacy Instagram drafts',()=>showTable('post_drafts')));
+}
+
+function sharingDetails(event) {
+  ++revision; error();
+  const content=$('content');
+  content.replaceChildren(element('h2',event.title),element('p',event.description),element('p','Open the original source and verify the event before sharing manually.'));
+  const links=element('div','','links'); addLink(links,event.event_url,'Open original source');
+  if(event.event_url) links.append(button('Copy event link',()=>copyText(event.event_url)));
+  links.append(button('Back to Sharing Queue',showQueue)); content.append(links);
 }
 
 start();
