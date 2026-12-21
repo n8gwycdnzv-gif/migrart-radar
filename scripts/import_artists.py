@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 
 BASE_URL = "https://migrartplatform.pl"
 CATALOG_URL = BASE_URL + "/pl/artists/"
-MAX_PAGES = 100
+MAX_PAGES = 1
 
 session = requests.Session()
 session.headers.update({
@@ -166,7 +166,7 @@ def fetch_all_artists():
                 "Repeated catalogue page detected."
             )
 
-        if not has_next:
+                if not has_next or page == MAX_PAGES:
             return list(all_artists.values())
 
         time.sleep(2)
