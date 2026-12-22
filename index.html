@@ -104,7 +104,7 @@ button:disabled { opacity:.5; cursor:wait; }
 
 <header>
   <h1>MIGRART RADAR</h1>
-  <p>Tracking artistic activity across borders</p>
+  <p>Tracking artistic activity across borders · v3.0</p>
 </header>
 
 <main>
@@ -124,7 +124,7 @@ button:disabled { opacity:.5; cursor:wait; }
   <section id="app" class="hidden">
     <nav>
       <button onclick="dashboard()">Dashboard</button>
-      <button onclick="showTable('events')">Events</button>
+      <button onclick="showEvents()">Events</button>
       <button onclick="showArtists()">Artists</button>
       <button onclick="showTable('sources')">Sources</button>
       <button onclick="showQueue()">Sharing Queue</button>
@@ -507,32 +507,80 @@ function editArtist(row, card, render) {
   card.append(form);
 }
 
-async function showQueue() {
-  const current = ++revision;
-  error();
-  const content = $('content');
-  content.replaceChildren(element('h2','Sharing Queue'),element('p','Review event sources and share existing posts manually. Queue statuses will be added after database verification.'));
-  const {data,error:err} = await db.from('events').select('*').limit(500);
-  if (current !== revision) return;
-  if (err) return error(err.message);
-  if (!data.length) content.append(element('p','No events yet.'));
-  for (const event of data) {
-    const card = element('article','','item');
-    card.append(element('h3',event.title),element('p',[event.start_date,event.location,event.status].filter(Boolean).join(' · '),'meta'));
-    addLink(card,event.event_url,'Original event information');
-    const actions=element('div','','links'); actions.append(button('Sharing details',()=>sharingDetails(event))); card.append(actions); content.append(card);
+const statusLabels = {new:'New',to_verify:'To verify',confirmed:'Verified',ready_to_publish:'Saved for sharing',published:'Shared',rejected:'Dismissed'};
+const canEdit = () => ['admin','editor'].includes(teamRole);
+async function showQueue() { return showEvents(true); }
+async function showEvents(queue=false) {
+  const current=++revision; error();
+  const content=$('content'), toolbar=element('div','','toolbar'), list=element('div'), count=element('p','Loading...','meta');
+  const search=element('input'); search.placeholder='Search events or artists...';
+  const filter=element('select'); filter.append(new Option('All except dismissed','active'),new Option('All statuses','all'));
+  Object.entries(statusLabels).forEach(([v,l])=>filter.append(new Option(l,v)));
+  filter.value=queue?'ready_to_publish':'active';
+  toolbar.append(search,filter);
+  content.replaceChildren(element('h2',queue?'Sharing Queue':'Events'),element('p',queue?'Share manually after checking the original source.':'RSS results are unverified leads. Check artist participation and event dates.'),toolbar,count,list);
+  if(queue) content.append(button('Legacy Instagram drafts',()=>showTable('post_drafts')));
+  const artists=[], rows=[];
+  try {
+    for(const [table,target,order] of [['artist_profiles',artists,'name'],['events',rows,'discovered_at']]) {
+      for(let offset=0;;offset+=100){
+        const {data,error:err}=await db.from(table).select(table==='artist_profiles'?'id,name':'*').order(order,{ascending:table==='artist_profiles'}).order('id').range(offset,offset+99);
+        if(current!==revision)return; if(err)throw err; target.push(...data); if(data.length<100)break;
+      }
+    }
+  } catch(e){count.textContent='';return error(e.message);}
+  const names=new Map(artists.map(a=>[a.id,a.name]));
+  if(canEdit()) toolbar.append(button('Add event',()=>editEvent({},artists,list,()=>showEvents(queue))));
+  async function change(row,status,btn){
+    btn.disabled=true; error();
+    try {
+      const {data,error:err}=await db.from('events').update({status,updated_at:new Date().toISOString()}).eq('id',row.id).select().single();
+      if(err)throw err; Object.assign(row,data); if(current===revision)render();
+    } catch(e){error(e.message);btn.disabled=false;}
   }
-  content.append(button('Legacy Instagram drafts',()=>showTable('post_drafts')));
+  function render(){
+    list.replaceChildren(); const q=search.value.toLowerCase().trim();
+    const visible=rows.filter(r=>(filter.value==='all'||(filter.value==='active'?r.status!=='rejected':r.status===filter.value))&&[r.title,names.get(r.artist_profile_id),r.location,r.description].join(' ').toLowerCase().includes(q));
+    count.textContent=`${visible.length} of ${rows.length} events`;
+    if(!visible.length)list.append(element('p','No matching events.'));
+    for(const r of visible){
+      const card=element('article','','item'); card.append(element('h3',r.title),element('p',[names.get(r.artist_profile_id),statusLabels[r.status]||r.status,r.start_date||'Date not verified',r.end_date,r.location,r.country==='unknown'?'':r.country].filter(Boolean).join(' · '),'meta'));
+      if(r.description)card.append(element('p',r.description)); if(r.notes)card.append(element('p',r.notes,'meta'));
+      const links=element('div','','links'); addLink(links,r.event_url,'Open source'); if(r.event_url)links.append(button('Copy link',()=>copyText(r.event_url))); card.append(links);
+      if(canEdit()){
+        const actions=element('div','','links'); actions.append(button('Edit event',()=>editEvent(r,artists,card,()=>showEvents(queue))));
+        for(const [label,status] of [['Verify','confirmed'],['Save for sharing','ready_to_publish'],['Mark as shared','published'],['Dismiss','rejected'],['Return to review','to_verify']]){
+          if(r.status===status)continue; const btn=button(label,()=>change(r,status,btn)); actions.append(btn);
+        } card.append(actions);
+      } list.append(card);
+    }
+  }
+  search.oninput=render;filter.onchange=render;render();
 }
-
-function sharingDetails(event) {
-  ++revision; error();
-  const content=$('content');
-  content.replaceChildren(element('h2',event.title),element('p',event.description),element('p','Open the original source and verify the event before sharing manually.'));
-  const links=element('div','','links'); addLink(links,event.event_url,'Open original source');
-  if(event.event_url) links.append(button('Copy event link',()=>copyText(event.event_url)));
-  links.append(button('Back to Sharing Queue',showQueue)); content.append(links);
+function editEvent(row,artists,parent,done){
+  if(parent.querySelector('form'))return;
+  const form=element('form','','panel'), fields={};
+  form.append(element('h3',row.id?'Edit event':'Add event'));
+  function field(key,label,type='text'){
+    const wrap=element('label',label), input=element(type==='textarea'?'textarea':'input'); if(type!=='textarea')input.type=type;
+    input.value=row[key]??''; if(key==='country'&&input.value==='unknown')input.value=''; wrap.append(input);form.append(wrap);fields[key]=input;
+  }
+  field('title','Title');fields.title.required=true;
+  const label=element('label','Artist'), artist=element('select');artist.append(new Option('Not assigned',''));artists.forEach(a=>artist.append(new Option(a.name,a.id)));artist.value=row.artist_profile_id||'';label.append(artist);form.append(label);
+  field('event_url','Source URL','url');field('event_type','Event type');field('location','Location');field('country','Country');field('start_date','Start date','date');field('end_date','End date','date');field('description','Description','textarea');field('notes','Internal notes','textarea');
+  const statusLabel=element('label','Status'), status=element('select');Object.entries(statusLabels).forEach(([v,l])=>status.append(new Option(l,v)));status.value=row.status||'to_verify';statusLabel.append(status);form.append(statusLabel);
+  const message=element('p','','meta'), save=element('button','Save event'), cancel=button('Cancel',()=>form.remove());save.type='submit';cancel.type='button';form.append(save,cancel,message);
+  form.onsubmit=async e=>{
+    e.preventDefault(); const patch={artist_profile_id:artist.value||null,status:status.value,updated_at:new Date().toISOString()};
+    for(const [key,input] of Object.entries(fields))patch[key]=input.value.trim()||null;
+    patch.country=patch.country||'unknown';if(!patch.title){message.textContent='Title required.';return;}
+    if(patch.event_url&&!/^https?:\/\//i.test(patch.event_url)){message.textContent='Use an HTTP or HTTPS link.';return;}
+    if(patch.start_date&&patch.end_date&&patch.end_date<patch.start_date){message.textContent='End date must not precede start date.';return;}
+    save.disabled=true;cancel.disabled=true;
+    try{const query=row.id?db.from('events').update(patch).eq('id',row.id):db.from('events').insert(patch);const {error:err}=await query.select('id').single();if(err)throw err;done();}catch(e){message.textContent=e.message;save.disabled=false;cancel.disabled=false;}
+  };parent.prepend(form);form.scrollIntoView({block:'nearest'});
 }
+function sharingDetails(event){showEvents(true);}
 
 start();
 </script>
