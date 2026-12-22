@@ -1,6 +1,8 @@
 name: MigrArt Radar - Artist Import
 
 on:
+  schedule:
+    - cron: '17 5 * * 1'
   workflow_dispatch:
     inputs:
       write_to_database:
@@ -38,11 +40,11 @@ jobs:
           python -m pip install requests==2.32.5 beautifulsoup4==4.13.4
 
       - name: Test artist catalogue importer
-        if: ${{ !inputs.write_to_database }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.write_to_database }}
         run: python scripts/import_artists.py
 
       - name: Import artists to Supabase
-        if: ${{ inputs.write_to_database }}
+        if: ${{ github.event_name == 'schedule' || inputs.write_to_database }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
